@@ -212,25 +212,25 @@ def main():
             true = true_seq
             ch_labels = ['Fx','Fy','Mx','My','Mz'] if true.shape[1] == 5 else [f'ch{i}' for i in range(true.shape[1])]
 
-        plots_dir = os.path.join(run_dir, f'epoch_plots_seq{seq_idx}')
-        os.makedirs(plots_dir, exist_ok=True)
-        t = range(true.shape[0])
-        for i, lab in enumerate(ch_labels):
-            fig = None
-            try:
-                fig = plt.figure(figsize=(8, 3))
-                plt.plot(t, true[:, i].numpy(), label=f'True {lab}', linewidth=1.0)
-                plt.plot(t, pred[:, i].numpy(), label=f'Pred {lab}', linewidth=1.0)
-                plt.title(f'Val seq #{seq_idx}: {lab} (epoch {epoch})')
-                plt.xlabel('Sample'); plt.ylabel('Value'); plt.legend(loc='best'); plt.tight_layout()
-                # TB
-                writer.add_figure(f'Val/Plots/{lab}', fig, global_step=epoch)
-                # PNG
-                out_png = os.path.join(plots_dir, f'epoch{epoch:03d}_{lab}.png')
-                fig.savefig(out_png, dpi=150)
-            finally:
-                if fig is not None:
-                    plt.close(fig)
+            plots_dir = os.path.join(run_dir, f'epoch_plots_seq{seq_idx}')
+            os.makedirs(plots_dir, exist_ok=True)
+            t = range(true.shape[0])
+            for i, lab in enumerate(ch_labels):
+                fig = None
+                try:
+                    fig = plt.figure(figsize=(8, 3))
+                    plt.plot(t, true[:, i].numpy(), label=f'True {lab}', linewidth=1.0)
+                    plt.plot(t, pred[:, i].numpy(), label=f'Pred {lab}', linewidth=1.0)
+                    plt.title(f'Val seq #{seq_idx}: {lab} (epoch {epoch})')
+                    plt.xlabel('Sample'); plt.ylabel('Value'); plt.legend(loc='best'); plt.tight_layout()
+                    # TB
+                    writer.add_figure(f'Val/Plots/{lab}', fig, global_step=epoch)
+                    # PNG
+                    out_png = os.path.join(plots_dir, f'epoch{epoch:03d}_{lab}.png')
+                    fig.savefig(out_png, dpi=150)
+                finally:
+                    if fig is not None:
+                        plt.close(fig)
 
         epochs_local = args.epochs if not args.scan_leads else epochs
         best_val = float('inf')
