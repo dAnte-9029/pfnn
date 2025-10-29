@@ -13,6 +13,7 @@ from torch.utils.tensorboard import SummaryWriter
 from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
 from sklearn.metrics import r2_score
+from hilbert_phase import add_phase_column
 
 # 上一个程序里我在融合pfnn和静态数据时使用了batchnorm但是我觉得batchnorm在训练和推理时作用
 # 存在差异可能导致不稳定 所以我在这里取消batchnorm 反正事实上效果提升也是有限的
@@ -53,12 +54,29 @@ model_save_dir = "/home/public/Workspace/zzh/model_save_0624/"
 # Dataset processing
 # 数据集处理
 class my_dataset(Dataset):
-    def __init__(self, dataset_path):
+    def __init__(self, dataset_path, use_hilbert_phase: bool = True, phase_source: str = 'yang'):
         self.dataset = pd.read_csv(dataset_path, dtype={
             'timestamp': int, 'phase': float,'f':float, 'vx': float, 'vy': float, 'vz': float,
             'sinp': float,'sinr':float, 'fx': float,'fy': float, 'fz': float, 'mx': float,'my': float,'mz': float,
             'yang': float, 'ce': float, 'Pitchcontrol': float, 'Yawcontrol': float})
         self.dataset_len = len(self.dataset)
+
+        # 当需要时，使用 Hilbert 变换从指定列生成相位
+        if use_hilbert_phase:
+            source_col = phase_source if phase_source in self.dataset.columns else None
+            if source_col is None:
+                # 兜底：优先使用 'yang'，否则尝试 'sinp'
+                for cand in ['yang', 'sinp']:
+                    if cand in self.dataset.columns:
+                        source_col = cand
+                        break
+            if source_col is not None:
+                try:
+                    _, _ = add_phase_column(self.dataset, source_col=source_col, out_col='phase')
+                except Exception as e:
+                    print(f"[WARN] Hilbert phase computation failed ({e}); keep existing 'phase' column if any.")
+            else:
+                print("[WARN] No suitable source column found for Hilbert phase; using existing 'phase' if present.")
 
     def __len__(self):
         return self.dataset_len - 1
