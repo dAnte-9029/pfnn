@@ -56,15 +56,24 @@ class PFNN(nn.Module):
 
         # Interpolate layer 1 weights/bias
         W1_i = self._cubic_interp(self.W1[p0], self.W1[p1], self.W1[p2], self.W1[p3], mu)
-        b1_i = self._cubic_interp(self.b1[p0].unsqueeze(-1), self.b1[p1].unsqueeze(-1),
-                                   self.b1[p2].unsqueeze(-1), self.b1[p3].unsqueeze(-1), mu.squeeze(-1)).squeeze(-1)
+        b1_i = self._cubic_interp(
+            self.b1[p0].unsqueeze(-1),
+            self.b1[p1].unsqueeze(-1),
+            self.b1[p2].unsqueeze(-1),
+            self.b1[p3].unsqueeze(-1),
+            mu,
+        ).squeeze(-1)
         H1 = torch.bmm(W1_i, x_static.unsqueeze(-1)).squeeze(-1) + b1_i
         H1 = self.act(H1)
 
         # Interpolate layer 2 weights/bias
         W2_i = self._cubic_interp(self.W2[p0], self.W2[p1], self.W2[p2], self.W2[p3], mu)
-        b2_i = self._cubic_interp(self.b2[p0].unsqueeze(-1), self.b2[p1].unsqueeze(-1),
-                                   self.b2[p2].unsqueeze(-1), self.b2[p3].unsqueeze(-1), mu.squeeze(-1)).squeeze(-1)
+        b2_i = self._cubic_interp(
+            self.b2[p0].unsqueeze(-1),
+            self.b2[p1].unsqueeze(-1),
+            self.b2[p2].unsqueeze(-1),
+            self.b2[p3].unsqueeze(-1),
+            mu,
+        ).squeeze(-1)
         out = torch.bmm(W2_i, H1.unsqueeze(-1)).squeeze(-1) + b2_i
         return out
-
