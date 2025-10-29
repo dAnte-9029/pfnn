@@ -9,6 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import TensorDataset, DataLoader
 from torch.utils.tensorboard import SummaryWriter
+import argparse
 
 # Ensure local modules are importable when executed from anywhere
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -68,6 +69,10 @@ def zscore_apply(x: torch.Tensor, mu: torch.Tensor, std: torch.Tensor) -> torch.
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Train PFNN on PRSSM with optional target lead (lag compensation).')
+    parser.add_argument('--lead', type=int, default=0, help='Target lead k (frames). X[t] -> Y[t+k]. Default 0.')
+    args = parser.parse_args()
+    lead = max(0, int(args.lead))
     repo_root = os.path.dirname(os.path.abspath(__file__))
     data_root = os.path.join(os.path.dirname(repo_root), 'AdaptiveSpectrumLayer', 'ML', 'Data')
     kin_pt = os.path.join(data_root, 'kinematics_prssm.pt')
@@ -89,8 +94,16 @@ def main():
         feat_list, targ_list = [], []
         for i in range(kin_set.shape[0]):
             feats_i, _ = build_features(kin_set[i])
+            targ_i = forc_set[i]
+            # apply lead: X[0:T-k] -> Y[k:T]
+            if lead > 0:
+                T_i = min(feats_i.shape[0], targ_i.shape[0])
+                if T_i - lead <= 0:
+                    continue
+                feats_i = feats_i[:T_i - lead]
+                targ_i = targ_i[lead:T_i]
             feat_list.append(feats_i)
-            targ_list.append(forc_set[i])
+            targ_list.append(targ_i)
         X = torch.cat(feat_list, dim=0)
         Y = torch.cat(targ_list, dim=0)
         return X, Y
@@ -121,7 +134,7 @@ def main():
     # Run directory name includes a human-readable start time and a timestamp
     start_ts = int(time.time())
     start_str = time.strftime('%Y%m%d-%H%M%S')
-    run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{start_str}_{start_ts}')
+    run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{start_str}_{start_ts}_lead{lead}')
     writer = SummaryWriter(run_dir)
 
     def evaluate(loader):
@@ -180,10 +193,17 @@ def main():
         seq_idx = seq_idx if seq_idx is not None else n_train
         feats, _ = build_features(kinematics[seq_idx])
         Xn = torch.cat([(feats[:, :-1] - mu_x) / std_x, feats[:, -1:].clone()], dim=-1)
+        # align with lead for plotting
+        if lead > 0:
+            T0 = min(Xn.shape[0], forces[seq_idx].shape[0])
+            Xn = Xn[:T0 - lead]
+            true_seq = forces[seq_idx][lead:T0]
+        else:
+            true_seq = forces[seq_idx]
         with torch.no_grad():
             pred_n = model(Xn.to(device)).cpu()
         pred = pred_n * std_y + mu_y
-        true = forces[seq_idx]
+        true = true_seq
         ch_labels = ['Fx','Fy','Mx','My','Mz'] if true.shape[1] == 5 else [f'ch{i}' for i in range(true.shape[1])]
 
         plots_dir = os.path.join(run_dir, f'epoch_plots_seq{seq_idx}')
@@ -263,10 +283,13 @@ def main():
         idx0 = n_train + n_val
         feats0, _ = build_features(kinematics[idx0])
         Xn0 = torch.cat([(feats0[:, :-1] - mu_x) / std_x, feats0[:, -1:].clone()], dim=-1)
+        if lead > 0:
+            T0 = min(Xn0.shape[0], forces[idx0].shape[0])
+            Xn0 = Xn0[:T0 - lead]
         with torch.no_grad():
             Yn0_pred_n = model(Xn0.to(device)).cpu()
         Yn0_pred = Yn0_pred_n * std_y + mu_y
-        Y0_true = forces[idx0]
+        Y0_true = forces[idx0][lead:lead + Yn0_pred.shape[0]] if lead > 0 else forces[idx0]
         ch_labels = ['Fx','Fy','Mx','My','Mz'] if Y0_true.shape[1] == 5 else [f'ch{i}' for i in range(Y0_true.shape[1])]
         plots_dir = os.path.join(run_dir, f'plots_seq{idx0}')
         os.makedirs(plots_dir, exist_ok=True)
