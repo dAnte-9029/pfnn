@@ -41,7 +41,7 @@ except Exception:
     PFNN = sp.PFNN  # type: ignore
 
 
-def build_features(angles: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+def build_features(angles: torch.Tensor, n_harmonics: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     angles: (T,3) tensor [stroke, deviation, rotation]
     returns features (T, D) and phase (T,)
@@ -52,9 +52,15 @@ def build_features(angles: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
     da[1:] = a[1:] - a[:-1]
     # Hilbert phase from stroke (col 0)
     phase = torch.from_numpy(compute_phase_hilbert(a[:, 0].cpu().numpy())).to(a.dtype)
-    sinp = torch.sin(2 * math.pi * phase)
-    cosp = torch.cos(2 * math.pi * phase)
-    feats_no_phase = torch.cat([a, da, sinp.unsqueeze(-1), cosp.unsqueeze(-1)], dim=-1)
+    # fundamental sin/cos
+    sin_list = [torch.sin(2 * math.pi * phase).unsqueeze(-1)]
+    cos_list = [torch.cos(2 * math.pi * phase).unsqueeze(-1)]
+    # higher harmonics (2ϕ..nϕ)
+    for n in range(2, max(1, n_harmonics) + 1):
+        sin_list.append(torch.sin(2 * math.pi * n * phase).unsqueeze(-1))
+        cos_list.append(torch.cos(2 * math.pi * n * phase).unsqueeze(-1))
+    sincos = torch.cat(sin_list + cos_list, dim=-1)
+    feats_no_phase = torch.cat([a, da, sincos], dim=-1)
     feats = torch.cat([feats_no_phase, phase.unsqueeze(-1)], dim=-1)
     return feats, phase
 
@@ -73,6 +79,9 @@ def main():
     parser = argparse.ArgumentParser(description='Train PFNN on PRSSM with optional target lead (lag compensation).')
     parser.add_argument('--lead', type=int, default=0, help='Target lead k (frames). X[t] -> Y[t+k]. Default 0.')
     parser.add_argument('--epochs', type=int, default=30, help='Training epochs for a single run (default: 30).')
+    parser.add_argument('--harmonics', type=int, default=1, help='Number of phase harmonics to include (1=fundamental only).')
+    parser.add_argument('--nslices', type=int, default=6, help='PFNN nslices (default: 6).')
+    parser.add_argument('--hidden', type=int, default=32, help='PFNN hidden width (default: 32).')
     # Scan options
     parser.add_argument('--scan-leads', action='store_true', help='Scan a list of lead values and compare on validation set.')
     parser.add_argument('--leads', type=str, default='0,1,2,3,4,5', help='Comma-separated lead list for scanning (default: 0-5).')
@@ -132,7 +141,7 @@ def main():
         val_loader = DataLoader(TensorDataset(X_val_n, Y_val_n), batch_size=batch_size, shuffle=False)
         test_loader = DataLoader(TensorDataset(X_test_n, Y_test_n), batch_size=batch_size, shuffle=False)
 
-        model = PFNN(input_dim=X_train_n.shape[1], output_dim=Y_train_n.shape[1], nslices=6, hidden=32)
+        model = PFNN(input_dim=X_train_n.shape[1], output_dim=Y_train_n.shape[1], nslices=args.nslices, hidden=args.hidden)
         device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=1e-3)
@@ -140,7 +149,7 @@ def main():
 
         start_ts = int(time.time())
         start_str = time.strftime('%Y%m%d-%H%M%S')
-        run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{start_str}_{start_ts}_lead{lead_val}')
+        run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{start_str}_{start_ts}_lead{lead_val}_harm{args.harmonics}_ns{args.nslices}_h{args.hidden}')
         writer = SummaryWriter(run_dir)
 
         def evaluate(loader):
@@ -274,7 +283,7 @@ def main():
             writer.add_scalar(f'Test/MAE_physical/{name}', mae_test[i].item(), 0)
             writer.add_scalar(f'Test/R2_physical/{name}', r2_test[i].item(), 0)
         writer.add_hparams(
-            {'model': 'PFNN', 'nslices': 6, 'hidden': 32, 'lead': lead_val, 'epochs': epochs_local},
+            {'model': 'PFNN', 'nslices': args.nslices, 'hidden': args.hidden, 'harmonics': args.harmonics, 'lead': lead_val, 'epochs': epochs_local},
             {'hparam/test_mae_zscore': test_loss,
              **{f'hparam/test_MAE_phys_{ch_labels[i] if i < len(ch_labels) else f"ch{i}"}': mae_test[i].item() for i in range(mae_test.numel())}}
         )
