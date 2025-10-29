@@ -134,6 +134,34 @@ def main():
                 total += xb.size(0)
         return loss_sum / max(1, total)
 
+    def eval_physical_metrics(loader):
+        """Evaluate per-channel MAE and R^2 in physical space (after inverse normalization)."""
+        model.eval()
+        C = Y_train.shape[1]
+        abs_sum = torch.zeros(C)
+        ss_res = torch.zeros(C)
+        sum_y = torch.zeros(C)
+        sum_y2 = torch.zeros(C)
+        count = 0
+        with torch.no_grad():
+            for xb, yb in loader:
+                xb, yb = xb.to(device), yb.to(device)
+                pred_n = model(xb)
+                # inverse transform to physical space
+                pred = pred_n.cpu() * std_y + mu_y
+                true = yb.cpu() * std_y + mu_y
+                err = pred - true
+                abs_sum += err.abs().sum(0)
+                ss_res += (err ** 2).sum(0)
+                sum_y += true.sum(0)
+                sum_y2 += (true ** 2).sum(0)
+                count += true.shape[0]
+        mae = abs_sum / max(1, count)
+        mean_y = sum_y / max(1, count)
+        ss_tot = sum_y2 - count * (mean_y ** 2)
+        r2 = 1 - ss_res / (ss_tot + 1e-12)
+        return mae, r2
+
     epochs = 30
     best_val = float('inf')
     for ep in range(epochs):
@@ -149,6 +177,11 @@ def main():
         train_loss = evaluate(train_loader)
         writer.add_scalar('Loss/Train', train_loss, ep)
         writer.add_scalar('Loss/Val', val_loss, ep)
+        # Log physical-space per-channel metrics on validation set
+        mae_val, r2_val = eval_physical_metrics(val_loader)
+        for i in range(mae_val.numel()):
+            writer.add_scalar(f'Val/MAE_physical/ch{i}', mae_val[i].item(), ep)
+            writer.add_scalar(f'Val/R2_physical/ch{i}', r2_val[i].item(), ep)
         if val_loss < best_val:
             best_val = val_loss
             torch.save({'model': model.state_dict(), 'mu_x': mu_x, 'std_x': std_x, 'mu_y': mu_y, 'std_y': std_y}, os.path.join(run_dir, 'best.pt'))
@@ -158,8 +191,19 @@ def main():
     ckpt = torch.load(os.path.join(run_dir, 'best.pt'), map_location=device)
     model.load_state_dict(ckpt['model'])
     test_loss = evaluate(test_loader)
-    writer.add_hparams({'model': 'PFNN', 'nslices': 6, 'hidden': 32}, {'hparam/test_mae': test_loss})
+    mae_test, r2_test = eval_physical_metrics(test_loader)
+    # Log test metrics
+    for i in range(mae_test.numel()):
+        writer.add_scalar(f'Test/MAE_physical/ch{i}', mae_test[i].item(), 0)
+        writer.add_scalar(f'Test/R2_physical/ch{i}', r2_test[i].item(), 0)
+    writer.add_hparams(
+        {'model': 'PFNN', 'nslices': 6, 'hidden': 32},
+        {'hparam/test_mae_zscore': test_loss,
+         **{f'hparam/test_MAE_phys_ch{i}': mae_test[i].item() for i in range(mae_test.numel())}}
+    )
     print(f"[Test] MAE (zscore space): {test_loss:.4f}")
+    print(f"[Test] MAE physical per channel: {mae_test.tolist()}")
+    print(f"[Test] R2  physical per channel: {r2_test.tolist()}")
 
     writer.close()
 
