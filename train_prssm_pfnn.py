@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import sys
 import math
 import time
 from typing import Tuple
@@ -8,6 +9,11 @@ import numpy as np
 import torch
 from torch.utils.data import TensorDataset, DataLoader
 from torch.utils.tensorboard import SummaryWriter
+
+# Ensure local modules are importable when executed from anywhere
+THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if THIS_DIR not in sys.path:
+    sys.path.append(THIS_DIR)
 
 from hilbert_phase import compute_phase_hilbert
 from simple_pfnn import PFNN
@@ -140,4 +146,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
