@@ -165,6 +165,47 @@ def main():
         r2 = 1 - ss_res / (ss_tot + 1e-12)
         return mae, r2
 
+    def log_val_sequence_plots(epoch: int, seq_idx: int | None = None, every: int = 5) -> None:
+        """Log per-channel true vs pred plots on a representative validation sequence to TensorBoard.
+        Saves PNGs under run_dir as well. Runs every `every` epochs (including epoch 0).
+        """
+        if epoch % every != 0:
+            return
+        try:
+            import matplotlib.pyplot as plt
+        except Exception:
+            return  # plotting optional; skip if matplotlib missing
+
+        # choose first val sequence by default
+        seq_idx = seq_idx if seq_idx is not None else n_train
+        feats, _ = build_features(kinematics[seq_idx])
+        Xn = torch.cat([(feats[:, :-1] - mu_x) / std_x, feats[:, -1:].clone()], dim=-1)
+        with torch.no_grad():
+            pred_n = model(Xn.to(device)).cpu()
+        pred = pred_n * std_y + mu_y
+        true = forces[seq_idx]
+        ch_labels = ['Fx','Fy','Mx','My','Mz'] if true.shape[1] == 5 else [f'ch{i}' for i in range(true.shape[1])]
+
+        plots_dir = os.path.join(run_dir, f'epoch_plots_seq{seq_idx}')
+        os.makedirs(plots_dir, exist_ok=True)
+        t = range(true.shape[0])
+        for i, lab in enumerate(ch_labels):
+            fig = None
+            try:
+                fig = plt.figure(figsize=(8, 3))
+                plt.plot(t, true[:, i].numpy(), label=f'True {lab}', linewidth=1.0)
+                plt.plot(t, pred[:, i].numpy(), label=f'Pred {lab}', linewidth=1.0)
+                plt.title(f'Val seq #{seq_idx}: {lab} (epoch {epoch})')
+                plt.xlabel('Sample'); plt.ylabel('Value'); plt.legend(loc='best'); plt.tight_layout()
+                # TB
+                writer.add_figure(f'Val/Plots/{lab}', fig, global_step=epoch)
+                # PNG
+                out_png = os.path.join(plots_dir, f'epoch{epoch:03d}_{lab}.png')
+                fig.savefig(out_png, dpi=150)
+            finally:
+                if fig is not None:
+                    plt.close(fig)
+
     epochs = 30
     best_val = float('inf')
     for ep in range(epochs):
@@ -192,6 +233,8 @@ def main():
             best_val = val_loss
             torch.save({'model': model.state_dict(), 'mu_x': mu_x, 'std_x': std_x, 'mu_y': mu_y, 'std_y': std_y}, os.path.join(run_dir, 'best.pt'))
         print(f"[Epoch {ep}] Train {train_loss:.4f} | Val {val_loss:.4f}")
+        # log plots periodically
+        log_val_sequence_plots(ep, seq_idx=n_train, every=5)
 
     # Test (on best)
     ckpt = torch.load(os.path.join(run_dir, 'best.pt'), map_location=device)
