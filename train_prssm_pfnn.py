@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+import os
+import math
+import time
+from typing import Tuple
+
+import numpy as np
+import torch
+from torch.utils.data import TensorDataset, DataLoader
+from torch.utils.tensorboard import SummaryWriter
+
+from hilbert_phase import compute_phase_hilbert
+from simple_pfnn import PFNN
+
+
+def build_features(angles: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    angles: (T,3) tensor [stroke, deviation, rotation]
+    returns features (T, D) and phase (T,)
+    Features include: angles (3), d/dt angles (3), sin(2πϕ), cos(2πϕ), and phase as last column.
+    """
+    a = angles
+    da = torch.zeros_like(a)
+    da[1:] = a[1:] - a[:-1]
+    # Hilbert phase from stroke (col 0)
+    phase = torch.from_numpy(compute_phase_hilbert(a[:, 0].cpu().numpy())).to(a.dtype)
+    sinp = torch.sin(2 * math.pi * phase)
+    cosp = torch.cos(2 * math.pi * phase)
+    feats_no_phase = torch.cat([a, da, sinp.unsqueeze(-1), cosp.unsqueeze(-1)], dim=-1)
+    feats = torch.cat([feats_no_phase, phase.unsqueeze(-1)], dim=-1)
+    return feats, phase
+
+
+def zscore_fit(x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    mu = x.mean(dim=0, keepdim=True)
+    std = x.std(dim=0, keepdim=True) + 1e-8
+    return mu, std
+
+
+def zscore_apply(x: torch.Tensor, mu: torch.Tensor, std: torch.Tensor) -> torch.Tensor:
+    return (x - mu) / std
+
+
+def main():
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    data_root = os.path.join(os.path.dirname(repo_root), 'AdaptiveSpectrumLayer', 'ML', 'Data')
+    kin_pt = os.path.join(data_root, 'kinematics_prssm.pt')
+    forc_pt = os.path.join(data_root, 'forces_prssm.pt')
+    kinematics = torch.load(kin_pt)  # (N,T,3)
+    forces = torch.load(forc_pt)      # (N,T,5)
+    assert isinstance(kinematics, torch.Tensor) and kinematics.ndim == 3
+    assert isinstance(forces, torch.Tensor) and forces.ndim == 3
+
+    N, T, _ = kinematics.shape
+    # Split by sequences: 80/10/10
+    n_train = int(0.8 * N)
+    n_val = int(0.1 * N)
+    idx_train = slice(0, n_train)
+    idx_val = slice(n_train, n_train + n_val)
+    idx_test = slice(n_train + n_val, N)
+
+    def build_set(kin_set: torch.Tensor, forc_set: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        feat_list, targ_list = [], []
+        for i in range(kin_set.shape[0]):
+            feats_i, _ = build_features(kin_set[i])
+            feat_list.append(feats_i)
+            targ_list.append(forc_set[i])
+        X = torch.cat(feat_list, dim=0)
+        Y = torch.cat(targ_list, dim=0)
+        return X, Y
+
+    X_train, Y_train = build_set(kinematics[idx_train], forces[idx_train])
+    X_val, Y_val = build_set(kinematics[idx_val], forces[idx_val])
+    X_test, Y_test = build_set(kinematics[idx_test], forces[idx_test])
+
+    # Z-score features (excluding the last column=phase) and targets using train stats
+    mu_x, std_x = zscore_fit(X_train[:, :-1])
+    mu_y, std_y = zscore_fit(Y_train)
+    def normX(x):
+        return torch.cat([zscore_apply(x[:, :-1], mu_x, std_x), x[:, -1:].clone()], dim=-1)
+    X_train_n, X_val_n, X_test_n = normX(X_train), normX(X_val), normX(X_test)
+    Y_train_n, Y_val_n, Y_test_n = zscore_apply(Y_train, mu_y, std_y), zscore_apply(Y_val, mu_y, std_y), zscore_apply(Y_test, mu_y, std_y)
+
+    batch_size = 256
+    train_loader = DataLoader(TensorDataset(X_train_n, Y_train_n), batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(TensorDataset(X_val_n, Y_val_n), batch_size=batch_size, shuffle=False)
+    test_loader = DataLoader(TensorDataset(X_test_n, Y_test_n), batch_size=batch_size, shuffle=False)
+
+    model = PFNN(input_dim=X_train_n.shape[1], output_dim=Y_train_n.shape[1], nslices=6, hidden=32)
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = model.to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+    loss_fn = torch.nn.L1Loss()
+
+    run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{int(time.time())}')
+    writer = SummaryWriter(run_dir)
+
+    def evaluate(loader):
+        model.eval()
+        total = 0
+        loss_sum = 0.0
+        with torch.no_grad():
+            for xb, yb in loader:
+                xb, yb = xb.to(device), yb.to(device)
+                pred = model(xb)
+                loss = loss_fn(pred, yb)
+                loss_sum += loss.item() * xb.size(0)
+                total += xb.size(0)
+        return loss_sum / max(1, total)
+
+    epochs = 30
+    best_val = float('inf')
+    for ep in range(epochs):
+        model.train()
+        for xb, yb in train_loader:
+            xb, yb = xb.to(device), yb.to(device)
+            opt.zero_grad()
+            pred = model(xb)
+            loss = loss_fn(pred, yb)
+            loss.backward()
+            opt.step()
+        val_loss = evaluate(val_loader)
+        train_loss = evaluate(train_loader)
+        writer.add_scalar('Loss/Train', train_loss, ep)
+        writer.add_scalar('Loss/Val', val_loss, ep)
+        if val_loss < best_val:
+            best_val = val_loss
+            torch.save({'model': model.state_dict(), 'mu_x': mu_x, 'std_x': std_x, 'mu_y': mu_y, 'std_y': std_y}, os.path.join(run_dir, 'best.pt'))
+        print(f"[Epoch {ep}] Train {train_loss:.4f} | Val {val_loss:.4f}")
+
+    # Test (on best)
+    ckpt = torch.load(os.path.join(run_dir, 'best.pt'), map_location=device)
+    model.load_state_dict(ckpt['model'])
+    test_loss = evaluate(test_loader)
+    writer.add_hparams({'model': 'PFNN', 'nslices': 6, 'hidden': 32}, {'hparam/test_mae': test_loss})
+    print(f"[Test] MAE (zscore space): {test_loss:.4f}")
+
+    writer.close()
+
+
+if __name__ == '__main__':
+    main()
+
