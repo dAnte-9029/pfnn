@@ -319,7 +319,8 @@ def main():
         except Exception as e:
             print(f"[WARN] Could not generate plots automatically: {e}")
 
-        # Return summary
+        # Close writer and return summary
+        writer.close()
         return {
             'lead': lead_val,
             'run_dir': run_dir,
@@ -359,42 +360,6 @@ def main():
             train_with_lead(best['lead'], epochs=args.epochs)
     else:
         train_with_lead(lead, epochs=args.epochs)
-
-    # === Plotting: per-channel prediction vs true on a representative test sequence ===
-    try:
-        import matplotlib.pyplot as plt
-        # choose first test sequence
-        idx0 = n_train + n_val
-        feats0, _ = build_features(kinematics[idx0])
-        Xn0 = torch.cat([(feats0[:, :-1] - mu_x) / std_x, feats0[:, -1:].clone()], dim=-1)
-        if lead > 0:
-            T0 = min(Xn0.shape[0], forces[idx0].shape[0])
-            Xn0 = Xn0[:T0 - lead]
-        with torch.no_grad():
-            Yn0_pred_n = model(Xn0.to(device)).cpu()
-        Yn0_pred = Yn0_pred_n * std_y + mu_y
-        Y0_true = forces[idx0][lead:lead + Yn0_pred.shape[0]] if lead > 0 else forces[idx0]
-        ch_labels = ['Fx','Fy','Mx','My','Mz'] if Y0_true.shape[1] == 5 else [f'ch{i}' for i in range(Y0_true.shape[1])]
-        plots_dir = os.path.join(run_dir, f'plots_seq{idx0}')
-        os.makedirs(plots_dir, exist_ok=True)
-        t = range(Y0_true.shape[0])
-        for i in range(Y0_true.shape[1]):
-            plt.figure(figsize=(10, 4))
-            plt.plot(t, Y0_true[:, i].numpy(), label=f'True {ch_labels[i]}', linewidth=1.2)
-            plt.plot(t, Yn0_pred[:, i].numpy(), label=f'Pred {ch_labels[i]}', linewidth=1.2)
-            plt.xlabel('Sample')
-            plt.ylabel('Value')
-            plt.title(f'Test seq #{idx0}: {ch_labels[i]} (true vs pred)')
-            plt.legend(loc='best')
-            plt.tight_layout()
-            out_png = os.path.join(plots_dir, f'{ch_labels[i]}_true_vs_pred.png')
-            plt.savefig(out_png, dpi=150)
-            plt.close()
-        print(f"Saved per-channel plots to: {plots_dir}")
-    except Exception as e:
-        print(f"[WARN] Could not generate plots automatically: {e}")
-
-    writer.close()
 
 
 if __name__ == '__main__':
