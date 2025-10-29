@@ -118,7 +118,10 @@ def main():
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
     loss_fn = torch.nn.L1Loss()
 
-    run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{int(time.time())}')
+    # Run directory name includes a human-readable start time and a timestamp
+    start_ts = int(time.time())
+    start_str = time.strftime('%Y%m%d-%H%M%S')
+    run_dir = os.path.join(repo_root, 'runs', f'pfnn_prssm_{start_str}_{start_ts}')
     writer = SummaryWriter(run_dir)
 
     def evaluate(loader):
