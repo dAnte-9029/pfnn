@@ -182,9 +182,12 @@ def main():
         writer.add_scalar('Loss/Val', val_loss, ep)
         # Log physical-space per-channel metrics on validation set
         mae_val, r2_val = eval_physical_metrics(val_loader)
+        # Prefer PRSSM labels if 5 channels
+        ch_labels = ['Fx','Fy','Mx','My','Mz'] if mae_val.numel() == 5 else [f'ch{i}'] * mae_val.numel()
         for i in range(mae_val.numel()):
-            writer.add_scalar(f'Val/MAE_physical/ch{i}', mae_val[i].item(), ep)
-            writer.add_scalar(f'Val/R2_physical/ch{i}', r2_val[i].item(), ep)
+            name = ch_labels[i] if i < len(ch_labels) else f'ch{i}'
+            writer.add_scalar(f'Val/MAE_physical/{name}', mae_val[i].item(), ep)
+            writer.add_scalar(f'Val/R2_physical/{name}', r2_val[i].item(), ep)
         if val_loss < best_val:
             best_val = val_loss
             torch.save({'model': model.state_dict(), 'mu_x': mu_x, 'std_x': std_x, 'mu_y': mu_y, 'std_y': std_y}, os.path.join(run_dir, 'best.pt'))
@@ -196,9 +199,11 @@ def main():
     test_loss = evaluate(test_loader)
     mae_test, r2_test = eval_physical_metrics(test_loader)
     # Log test metrics
+    ch_labels = ['Fx','Fy','Mx','My','Mz'] if mae_test.numel() == 5 else [f'ch{i}'] * mae_test.numel()
     for i in range(mae_test.numel()):
-        writer.add_scalar(f'Test/MAE_physical/ch{i}', mae_test[i].item(), 0)
-        writer.add_scalar(f'Test/R2_physical/ch{i}', r2_test[i].item(), 0)
+        name = ch_labels[i] if i < len(ch_labels) else f'ch{i}'
+        writer.add_scalar(f'Test/MAE_physical/{name}', mae_test[i].item(), 0)
+        writer.add_scalar(f'Test/R2_physical/{name}', r2_test[i].item(), 0)
     writer.add_hparams(
         {'model': 'PFNN', 'nslices': 6, 'hidden': 32},
         {'hparam/test_mae_zscore': test_loss,
