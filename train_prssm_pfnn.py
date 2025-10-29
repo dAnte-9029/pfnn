@@ -15,8 +15,28 @@ THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if THIS_DIR not in sys.path:
     sys.path.append(THIS_DIR)
 
-from hilbert_phase import compute_phase_hilbert
-from simple_pfnn import PFNN
+try:
+    from hilbert_phase import compute_phase_hilbert
+except Exception:
+    # Fallback to explicit path import
+    import importlib.util
+    hp_path = os.path.join(THIS_DIR, 'hilbert_phase.py')
+    spec = importlib.util.spec_from_file_location('hilbert_phase', hp_path)
+    hp = importlib.util.module_from_spec(spec)  # type: ignore
+    assert spec and spec.loader, f"Cannot load module spec for {hp_path}"
+    spec.loader.exec_module(hp)  # type: ignore
+    compute_phase_hilbert = hp.compute_phase_hilbert  # type: ignore
+
+try:
+    from simple_pfnn import PFNN
+except Exception:
+    import importlib.util
+    sp_path = os.path.join(THIS_DIR, 'simple_pfnn.py')
+    spec2 = importlib.util.spec_from_file_location('simple_pfnn', sp_path)
+    sp = importlib.util.module_from_spec(spec2)  # type: ignore
+    assert spec2 and spec2.loader, f"Cannot load module spec for {sp_path}"
+    spec2.loader.exec_module(sp)  # type: ignore
+    PFNN = sp.PFNN  # type: ignore
 
 
 def build_features(angles: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
