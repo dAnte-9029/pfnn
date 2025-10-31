@@ -186,7 +186,7 @@ def main():
     # =========================
     # Optional: cycle analysis (stroke-based)
     # =========================
-    if args.analyze-cycles:
+    if args.analyze_cycles:
         import csv
         def spectral_entropy(x: np.ndarray, fs: float) -> float:
             f, Pxx = sig.periodogram(x - np.median(x), fs)
