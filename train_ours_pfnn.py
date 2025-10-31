@@ -133,6 +133,7 @@ def main():
     parser.add_argument('--fs', type=float, default=5000.0, help='Sampling rate (Hz) for band-pass Hilbert.')
     parser.add_argument('--bw-ratio', type=float, default=0.5, help='Band width ratio around f0 for band-pass (e.g., 0.5 => f0±50%).')
     parser.add_argument('--bp-order', type=int, default=3, help='Butterworth band-pass order.')
+    parser.add_argument('--analyze-cycles', action='store_true', help='Analyze cycle metrics (period variance / spectral entropy / PLV) and save CSV before training.')
     args = parser.parse_args()
 
     repo_root = os.path.dirname(THIS_DIR)
@@ -181,6 +182,61 @@ def main():
     X_train, Y_train = build_set(kinematics[idx_train], forces[idx_train])
     X_val, Y_val = build_set(kinematics[idx_val], forces[idx_val])
     X_test, Y_test = build_set(kinematics[idx_test], forces[idx_test])
+
+    # =========================
+    # Optional: cycle analysis (stroke-based)
+    # =========================
+    if args.analyze-cycles:
+        import csv
+        def spectral_entropy(x: np.ndarray, fs: float) -> float:
+            f, Pxx = sig.periodogram(x - np.median(x), fs)
+            P = Pxx + 1e-12
+            P = P / P.sum()
+            H = -np.sum(P * np.log(P)) / np.log(len(P))
+            return float(H)
+
+        def cycles_and_plv(stroke: np.ndarray, y: np.ndarray, fs: float) -> tuple:
+            # detect peaks on smoothed stroke
+            x = stroke - np.median(stroke)
+            f, Pxx = sig.periodogram(x, fs)
+            f0 = f[1:][np.argmax(Pxx[1:])] if len(f) > 1 else fs/10
+            dmin = max(1, int(fs / max(f0, 1e-3) * 0.6))
+            peaks, _ = sig.find_peaks(sig.savgol_filter(x, 11, 2) if len(x)>=11 else x, distance=dmin)
+            periods = np.diff(peaks) / fs if len(peaks) > 1 else np.array([])
+            per_mean = float(periods.mean()) if periods.size else float('nan')
+            per_std  = float(periods.std()) if periods.size else float('nan')
+            per_cv   = float(periods.std()/ (periods.mean()+1e-12)) if periods.size else float('nan')
+            # PLV between stroke phase and y phase around f0
+            ph_st = _hilbert_phase_bandpass(stroke, fs, bw_ratio=args.bw_ratio, order=args.bp_order)
+            ph_y  = _hilbert_phase_bandpass(y,      fs, bw_ratio=args.bw_ratio, order=args.bp_order)
+            dphi = ph_y - ph_st
+            plv = np.abs(np.mean(np.exp(1j * 2*np.pi * dphi)))
+            return f0, per_mean, per_std, per_cv, float(plv)
+
+        # Prepare CSV
+        run_tmp_dir = os.path.join(THIS_DIR, 'runs', f'analysis_{int(time.time())}')
+        os.makedirs(run_tmp_dir, exist_ok=True)
+        csv_path = os.path.join(run_tmp_dir, 'cycle_analysis.csv')
+        with open(csv_path, 'w', newline='') as fcsv:
+            writer = csv.writer(fcsv)
+            writer.writerow(['split','seq_idx','f0_hz','period_mean_s','period_std_s','period_cv','spec_entropy','plv_F1','plv_F2','plv_F3','plv_F4'])
+            # analyze per sequence for all splits
+            for split_name, kin_list, forc_list, base_idx in [
+                ('train', kinematics[idx_train], forces[idx_train], 0),
+                ('val',   kinematics[idx_val],   forces[idx_val],   n_train),
+                ('test',  kinematics[idx_test],  forces[idx_test],  n_train + n_val)
+            ]:
+                for s_idx, (a, y) in enumerate(zip(kin_list, forc_list)):
+                    stroke = a[:, 0].numpy()
+                    se = spectral_entropy(stroke, fs=args.fs)
+                    # PLV per force channel
+                    plvs = []
+                    f0, pm, ps, pcv, _ = cycles_and_plv(stroke, y[:, 0].numpy(), fs=args.fs)
+                    plvs.append(cycles_and_plv(stroke, y[:, 0].numpy(), fs=args.fs)[-1])
+                    for ch in range(1, y.shape[1]):
+                        plvs.append(cycles_and_plv(stroke, y[:, ch].numpy(), fs=args.fs)[-1])
+                    writer.writerow([split_name, base_idx + s_idx, f0, pm, ps, pcv, se] + plvs)
+        print(f"[Analysis] Cycle metrics saved to: {csv_path}")
 
     # Normalize features (excluding last col=phase) and targets via train stats
     mu_x, std_x = zscore_fit(X_train[:, :-1])
