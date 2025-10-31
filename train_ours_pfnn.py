@@ -18,6 +18,7 @@ import argparse
 from typing import Tuple, List
 
 import numpy as np
+from scipy import signal as sig
 import torch
 from torch.utils.data import TensorDataset, DataLoader
 from torch.utils.tensorboard import SummaryWriter
@@ -50,14 +51,55 @@ except Exception:
     PFNN = sp.PFNN  # type: ignore
 
 
-def build_features(angles: torch.Tensor, n_harmonics: int = 1) -> Tuple[torch.Tensor, torch.Tensor]:
+def _hilbert_phase_bandpass(x: np.ndarray, fs: float, bw_ratio: float = 0.5, order: int = 3) -> np.ndarray:
+    """Band‑pass around f0 then Hilbert to get phase in [0,1).
+    - Estimate main frequency f0 via periodogram (skip DC)
+    - Butterworth bandpass [f0*(1-bw_ratio), f0*(1+bw_ratio)]
+    - Return (unwrap(angle(hilbert(x_f))) mod 2π) / 2π
+    """
+    x = np.asarray(x, dtype=float)
+    x = x - np.median(x)
+    f, Pxx = sig.periodogram(x, fs)
+    if len(f) > 1:
+        f0 = f[1:][np.argmax(Pxx[1:])]
+    else:
+        f0 = fs / 10.0
+    lo = max(0.05, f0 * (1 - bw_ratio))
+    hi = min(0.99 * fs / 2, f0 * (1 + bw_ratio))
+    if not (lo < hi):
+        lo = max(0.05, f0 * 0.5)
+        hi = min(0.99 * fs / 2, f0 * 1.5)
+    try:
+        b, a = sig.butter(order, [lo / (fs / 2), hi / (fs / 2)], btype='band')
+        x_f = sig.filtfilt(b, a, x)
+    except Exception:
+        x_f = x
+    analytic = sig.hilbert(x_f)
+    phi = np.unwrap(np.angle(analytic))
+    phase = (np.mod(phi, 2 * np.pi)) / (2 * np.pi)
+    return phase
+
+
+def build_features(
+    angles: torch.Tensor,
+    n_harmonics: int = 1,
+    phase_method: str = 'bandpass',
+    fs: float = 5000.0,
+    bw_ratio: float = 0.5,
+    bp_order: int = 3,
+) -> Tuple[torch.Tensor, torch.Tensor]:
     """angles: (T,3) -> features: (T,D), phase: (T,)
     Features: angles (3), d/dt(3), sin/cos(k*phase), k=1..n.
+    phase_method: 'bandpass' (band-pass + Hilbert) or 'hilbert' (raw Hilbert).
     """
     a = angles
     da = torch.zeros_like(a)
     da[1:] = a[1:] - a[:-1]
-    phase = torch.from_numpy(compute_phase_hilbert(a[:, 0].cpu().numpy())).to(a.dtype)
+    if phase_method.lower() == 'bandpass':
+        phase_np = _hilbert_phase_bandpass(a[:, 0].cpu().numpy(), fs=fs, bw_ratio=bw_ratio, order=bp_order)
+    else:
+        phase_np = compute_phase_hilbert(a[:, 0].cpu().numpy())
+    phase = torch.from_numpy(phase_np).to(a.dtype)
     sin_list = [torch.sin(2*math.pi*phase).unsqueeze(-1)]
     cos_list = [torch.cos(2*math.pi*phase).unsqueeze(-1)]
     for n in range(2, max(1, n_harmonics) + 1):
@@ -87,6 +129,10 @@ def main():
     parser.add_argument('--nslices', type=int, default=6)
     parser.add_argument('--hidden', type=int, default=32)
     parser.add_argument('--batch-size', type=int, default=256)
+    parser.add_argument('--phase-method', type=str, default='bandpass', choices=['bandpass','hilbert'], help='Phase extraction method.')
+    parser.add_argument('--fs', type=float, default=5000.0, help='Sampling rate (Hz) for band-pass Hilbert.')
+    parser.add_argument('--bw-ratio', type=float, default=0.5, help='Band width ratio around f0 for band-pass (e.g., 0.5 => f0±50%).')
+    parser.add_argument('--bp-order', type=int, default=3, help='Butterworth band-pass order.')
     args = parser.parse_args()
 
     repo_root = os.path.dirname(THIS_DIR)
@@ -109,7 +155,14 @@ def main():
     def build_set(kin_list: List[torch.Tensor], forc_list: List[torch.Tensor]):
         feat_list, targ_list = [], []
         for a, y in zip(kin_list, forc_list):
-            feats_i, _ = build_features(a, n_harmonics=args.harmonics)
+            feats_i, _ = build_features(
+                a,
+                n_harmonics=args.harmonics,
+                phase_method=args.phase_method,
+                fs=args.fs,
+                bw_ratio=args.bw_ratio,
+                bp_order=args.bp_order,
+            )
             T_i = min(feats_i.shape[0], y.shape[0])
             if args.lead > 0:
                 if T_i - args.lead <= 0:
@@ -224,4 +277,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
